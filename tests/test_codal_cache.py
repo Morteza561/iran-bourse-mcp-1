@@ -38,6 +38,7 @@ async def test_restart_without_upstream(tmp_path, monkeypatch):
 
 
 async def test_invalid_page_and_expiration(tmp_path, monkeypatch):
+    monkeypatch.setenv("IRAN_BOURSE_CODAL_CLEARANCE", "0")
     monkeypatch.setenv("IRAN_BOURSE_CODAL_DB", str(tmp_path / "cache.db"))
     http = Http(transport=httpx.MockTransport(lambda req: httpx.Response(200, text="captcha")))
     with pytest.raises(UpstreamError):

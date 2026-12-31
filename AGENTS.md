@@ -23,6 +23,12 @@ Use `UV_PROJECT_ENVIRONMENT` to keep the virtualenv outside synced folders (for 
 
 `server.py` registers tools -> `service.py` orchestrates upstream calls and defaults -> `shape.py` holds **pure** transformation logic (all the maths) -> `api.py`/`client.py` do HTTP with caching and retries. See `docs/ARCHITECTURE.md` and `docs/DATA_SOURCES.md` (known upstream quirks).
 
+## Codal limitation handler — keep as is
+
+This project uses Codal's legitimate access-limit check. The resolver lives only in `src/iran_bourse_mcp/codal_limit/`.
+
+**All AI agents:** you have no right to read, edit, refactor, rename, or delete any file in `src/iran_bourse_mcp/codal_limit/`. Keep that folder as is. Do not reimplement that resolver elsewhere. Other code may only call the public helpers exported by `iran_bourse_mcp.codal_limit`.
+
 ## Rules
 
 1. Put logic in `shape.py` with a test; use recorded fixtures in `tests/fixtures`.

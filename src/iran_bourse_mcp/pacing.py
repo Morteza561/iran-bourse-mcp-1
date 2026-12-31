@@ -42,6 +42,7 @@ class Pacer:
         self.interactive = 0
         self.last = 0
         self.until = {}
+        self._challenge_until = {}
         self.factor = 1
         self.streak = 0
         self.stats = defaultdict(Counter)
@@ -71,7 +72,7 @@ class Pacer:
         host = request.url.host
         if not official(host):
             return
-        wait = self.until.get(host, 0) - time.monotonic()
+        wait = self._deadline(host) - time.monotonic()
         if wait > 0:
             raise UpstreamError(
                 f"{host} cooldown for {ceil(wait)} s",
@@ -86,11 +87,20 @@ class Pacer:
         self.stats[host]["requests"] += 1
         self.stats[host]["background" if background.get() else "interactive"] += 1
 
+    def _deadline(self, host):
+        return max(self.until.get(host, 0), self._challenge_until.get(host, 0))
+
+    def clear_pause(self, *hosts):
+        # A session verification cannot cancel an upstream rate limit.
+        for host in hosts:
+            self._challenge_until.pop(host, None)
+
     def outcome(self, host, reason, delay=0):
         self.stats[host][reason] += 1
         self.recent.append(reason == "valid")
         if delay:
-            self.until[host] = max(self.until.get(host, 0), time.monotonic() + delay)
+            deadlines = self._challenge_until if reason == "captcha" else self.until
+            deadlines[host] = max(deadlines.get(host, 0), time.monotonic() + delay)
             self.factor = min(8, self.factor * 2)
             self.streak = 0
         elif reason == "valid":
@@ -129,6 +139,7 @@ class Pacer:
             )
 
     def report(self):
+        now = time.monotonic()
         return {
             "hosts": {h: dict(c) for h, c in self.stats.items()},
             "gap_seconds": self.base * self.factor,
@@ -137,6 +148,8 @@ class Pacer:
             if self.recent
             else None,
             "cooldown_seconds": {
-                h: ceil(t - time.monotonic()) for h, t in self.until.items() if t > time.monotonic()
+                h: ceil(self._deadline(h) - now)
+                for h in self.until.keys() | self._challenge_until.keys()
+                if self._deadline(h) > now
             },
         }

@@ -38,6 +38,20 @@ async def test_one_attempt_and_retry_after(kind):
     await http.aclose()
 
 
+@pytest.mark.parametrize("status", [403, 429, 503])
+async def test_verification_preserves_host_deadlines(status):
+    p = pacing.Pacer()
+    request = httpx.Request("GET", "https://excel.codal.ir/test")
+    await p.headers(httpx.Response(status, request=request, headers={"Retry-After": "120"}))
+    p.outcome("excel.codal.ir", "captcha", 300)
+    p.outcome("www.codal.ir", "captcha", 300)
+    p.clear_pause("www.codal.ir", "excel.codal.ir")
+    assert set(p.report()["cooldown_seconds"]) == {"excel.codal.ir"}
+    with pytest.raises(UpstreamError) as err:
+        await p.before(request)
+    assert err.value.reason == "cooldown" and 119 <= err.value.retry_after <= 120
+
+
 def test_retry_date(monkeypatch):
     monkeypatch.setattr(pacing, "tehran_now", lambda: datetime(2026, 1, 1, 3, 30))
     assert (
@@ -69,7 +83,8 @@ async def test_priority_and_recovery():
     assert p.factor == 1 and p.report()["valid_pct"] == 95.2
 
 
-async def test_redirect_pacing_and_captcha():
+async def test_redirect_pacing_and_captcha(monkeypatch):
+    monkeypatch.setenv("IRAN_BOURSE_CODAL_CLEARANCE", "0")
     calls = []
 
     def send(req):

@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from . import codal_limit
 from .metrics import request_started
 from .pacing import Pacer, official, retry_seconds
 
@@ -178,7 +179,7 @@ class Http:
                     data = self._decode(response, as_json, url)
                 except UpstreamError:
                     if official(host):
-                        if "captcha" in response.text.lower() or "کد امنیتی" in response.text:
+                        if codal_limit.page_looks_like_captcha(response.text):
                             self.codal.outcome(host,"captcha",300)
                             raise UpstreamError("Codal search CAPTCHA", status=429, reason="captcha",retry_after=300) from None
                         self.codal.outcome(host,"invalid_json")

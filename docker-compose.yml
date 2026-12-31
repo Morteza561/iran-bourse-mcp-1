@@ -1,6 +1,6 @@
 services:
   codal-fork:
-    image: iran-bourse-codal-fork:0.6.0-research.9
+    image: iran-bourse-codal-fork:0.6.0-research.10
     build: .
     pull_policy: build
     container_name: ${CODAL_CONTAINER:-codal-mcp}
@@ -21,7 +21,7 @@ services:
       - "127.0.0.1:${CODAL_PORT:-18080}:8000"
     networks: [nginx]
     healthcheck:
-      test: ["CMD", "python", "-c", "import socket, iran_bourse_mcp; assert iran_bourse_mcp.__version__ == '0.6.0+research.9'; socket.create_connection(('127.0.0.1',8000),3).close()"]
+      test: ["CMD", "python", "-c", "import socket, iran_bourse_mcp; assert iran_bourse_mcp.__version__ == '0.6.0+research.10'; socket.create_connection(('127.0.0.1',8000),3).close()"]
       interval: 30s
       timeout: 5s
       start_period: 15s

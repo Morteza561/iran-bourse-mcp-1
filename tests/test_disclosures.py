@@ -57,7 +57,8 @@ def test_compare_identity_units_unknown_and_reason():
     "Object moved to here.", "{{ctrl.responseMessage}}", "var clientDataSource = {",
     "<html>partial", "var datasource = {}", "captcha", form().replace('"TracingNo": 13', '"TracingNo": 15'),
 ])
-async def test_bad_pages_never_cached(bad, caplog):
+async def test_bad_pages_never_cached(bad, caplog, monkeypatch):
+    monkeypatch.setenv("IRAN_BOURSE_CODAL_CLEARANCE", "0")
     http = Http(transport=httpx.MockTransport(lambda req: httpx.Response(200, text=bad)))
     api = TseApi(http)
     with pytest.raises(UpstreamError):

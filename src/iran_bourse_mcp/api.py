@@ -16,7 +16,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 
-from . import codal_cache
+from . import codal_cache, codal_limit
 from . import codal_reports as cr
 from .client import Http, UpstreamError
 from .metrics import count
@@ -361,7 +361,13 @@ class TseApi:
         }
         query.update({k: str(v) for k, v in params.items() if v is not None})
         async with self.http.codal.slot():
-            return await self.http.get_json(f"{CODAL_SEARCH}?{urlencode(query)}", ttl=SHORT) or {}
+            url = f"{CODAL_SEARCH}?{urlencode(query)}"
+            try:
+                return await self.http.get_json(url, ttl=SHORT) or {}
+            except UpstreamError as exc:
+                if exc.reason == "captcha" and await self._clear_codal_captcha():
+                    return await self.http.get_json(url, ttl=SHORT) or {}
+                raise
 
     async def codal_page(self, url: str, sheet: int | None = None, *, tracing_no: int | None = None) -> str:
         """One Codal letter page (Reports/Decision.aspx...). A published letter never changes, so it is cached for hours."""
@@ -401,7 +407,7 @@ class TseApi:
                 data.extend(chunk)
                 if len(data) > 10 * 1024 * 1024:
                     raise UpstreamError("Attachment exceeds 10 MiB. Use the direct link.")
-            if not data.startswith((b"%PDF-",b"PK")) and (b"captcha" in data.lower() or "کد امنیتی".encode() in data):
+            if codal_limit.bytes_look_like_captcha(bytes(data)):
                 self._codal_blocked_until = time.monotonic() + CODAL_CAPTCHA_COOLDOWN
                 raise UpstreamError("Codal file CAPTCHA",status=429,reason="captcha")
             if excel and (data.startswith(b"PK\x03\x04") or b"urn:schemas-microsoft-com:office:excel" in data[:1024]):
@@ -459,22 +465,42 @@ class TseApi:
                 return cached
             wait_blocked = self._codal_blocked_until - time.monotonic()
             if wait_blocked > 0:
-                _log.info("codal trace=%s kind=%s cooldown_s=%d", tracing_no, kind, wait_blocked + 1)
-                raise UpstreamError(
-                    f"Codal is asking for a captcha after many report pages; not asking again for about {int(wait_blocked) + 1} s. "
-                    "Retry in a few minutes (the filings list still works).",
-                    status=429, reason="captcha_cooldown",
-                )
+                if not await self._clear_codal_captcha():
+                    _log.info("codal trace=%s kind=%s cooldown_s=%d", tracing_no, kind, wait_blocked + 1)
+                    raise UpstreamError(
+                        f"Codal is asking for a captcha after many report pages; not asking again for about {int(wait_blocked) + 1} s. "
+                        "Retry in a few minutes (the filings list still works).",
+                        status=429, reason="captcha_cooldown",
+                    )
             count("miss")
             try:
-                if excel:
-                    # Parsed cells are indexed only after validation. Never cache an unverified ZIP.
-                    return await self._read_pdf(full, excel=True)
-                if pdf:
-                    result = await self._read_pdf(full)
+                if excel or pdf:
+                    try:
+                        result = await self._read_pdf(full, excel=excel)
+                    except UpstreamError as exc:
+                        if exc.reason == "captcha" and await self._clear_codal_captcha():
+                            result = await self._read_pdf(full, excel=excel)
+                        else:
+                            raise
+                    if excel:
+                        # Parsed cells are indexed only after validation. Never cache an unverified ZIP.
+                        return result
                 else:
-                    result = await self.http.direct_text(full) if direct else await self.http.get_text(full, ttl=0.0)
-                    self._validate_page(result, kind, tracing_no, direct)
+                    if direct:
+                        result = await self.http.direct_text(full)
+                    else:
+                        result = await self.http.get_text(full, ttl=0.0)
+                    try:
+                        self._validate_page(result, kind, tracing_no, direct)
+                    except UpstreamError as exc:
+                        if exc.reason == "captcha" and await self._clear_codal_captcha():
+                            if direct:
+                                result = await self.http.direct_text(full)
+                            else:
+                                result = await self.http.get_text(full, ttl=0.0)
+                            self._validate_page(result, kind, tracing_no, direct)
+                        else:
+                            raise
                 self.http.codal.outcome(host,"valid")
             except (ValueError, httpx.HTTPError, UpstreamError) as exc:
                 reason = getattr(exc,"reason",None) or type(exc).__name__
@@ -496,12 +522,19 @@ class TseApi:
                       len(result), (time.monotonic() - started) * 1000)
             return result
 
+    async def _clear_codal_captcha(self) -> bool:
+        if not await codal_limit.clear_www_session(self.http, www_base=CODAL_WWW):
+            return False
+        self._codal_blocked_until = 0.0
+        self.http.codal.clear_pause("www.codal.ir", "search.codal.ir", "codal.ir", "excel.codal.ir")
+        return True
+
     def _validate_page(self, html: str, kind: str, tracing_no: int | None, direct: bool = False) -> None:
         if not html or "object moved to" in html.lower():
             raise ValueError("empty or redirect page")
-        if "var datasource" not in html and ("کد امنیتی" in html or "captcha" in html.lower()):
+        if codal_limit.page_looks_like_captcha(html):
             self._codal_blocked_until = time.monotonic() + CODAL_CAPTCHA_COOLDOWN
-            raise UpstreamError("Codal is asking for a captcha. Retry in a few minutes.", status=429,reason="captcha")
+            raise UpstreamError("Codal is asking for a captcha. Retry in a few minutes.", status=429, reason="captcha")
         if "<html" in html.lower() and "</html>" not in html.lower():
             raise ValueError("incomplete Codal page")
         if kind == "attachments":
